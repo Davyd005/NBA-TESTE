@@ -1,0 +1,12 @@
+import { heroSVG } from '../src/art/hero';
+import { monsterSVG } from '../src/art/monsters';
+import { SPECIES } from '../src/data/monsters';
+const cls: any = { neymur: ['casual','arqueiro','sniper','estilinguero'], letron: ['casual','espartano','viking','lutador'], byle: ['casual','enfermeira','maga','bruxa'] };
+let h = '<div style="display:flex;flex-wrap:wrap;background:#7fb06a">';
+for (const hero of Object.keys(cls)) for (const c of cls[hero]) h += `<div style="width:190px;height:230px">${heroSVG({ hero: hero as any, classId: c })}</div>`;
+h += `<div style="width:190px;height:230px">${heroSVG({ hero: 'neymur', classId: 'arqueiro', hat: { style: 'coroa', main: '#ffcf3f', accent: '#e2453f' }, armor: { main: '#9aa4ad', accent: '#5f6870', style: 'placas' }, weaponGlow: '#ff6a2b' })}</div>`;
+h += `<div style="width:190px;height:230px">${heroSVG({ hero: 'letron', classId: 'lutador', ko: true })}</div>`;
+h += `<div style="width:190px;height:230px">${heroSVG({ hero: 'byle', classId: 'maga', hat: { style: 'gorro', main: '#5a7bd8', accent: '#fff' }, armor: { main: '#8e5bd6', accent: '#f6c1ff', style: 'moletom' } })}</div>`;
+h += '</div><div style="display:flex;flex-wrap:wrap;background:#4a6a8a">';
+for (const id of Object.keys(SPECIES)) for (const t of (SPECIES[id].boss ? [2] : [0,1,2])) h += `<div style="width:${SPECIES[id].boss?300:180}px;height:${SPECIES[id].boss?300:180}px">${monsterSVG(id, t)}</div>`;
+document.body.innerHTML = h + '</div>';
