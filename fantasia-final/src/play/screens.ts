@@ -8,16 +8,20 @@ import { HERO_ORDER, chooseClass, finishClassSetup, hasSave, loadGame, newGame, 
 import { showField } from './field';
 import { DEFAULT_CLASS, HERO_BOX, classSVG, placeAt } from './sprites';
 import { choose, fade, pushKeys, say, showScreen } from './ui';
+import { playMusic } from './sfx';
+import { TOUCH } from './touch';
 
 const AFTER_CLASSES_PLAY: Line[] = [
   { who: 'neymur', text: 'Ficou bom demais! Olha esse visual!' },
   { who: 'letron', text: 'Lá fora tem uma clareira. E aquilo… é um slime?!' },
   { who: 'byle', text: 'O mundo parece tranquilo, mas tem umas sementes roxas brotando no chão. Não gostei disso.' },
   { who: 'neymur', text: 'Bora explorar! Quem chegar por último é NPC!' },
-  { who: 'narrador', text: 'Dica: ande com WASD ou as setas. Encoste num monstro para lutar. Aperte E perto de baús, placas e da porta de casa (descansar e salvar). Esc abre o menu.' },
+  { who: 'narrador', text: 'Dica: ande com WASD/setas (no celular, arraste o dedo no lado esquerdo da tela). Encoste num monstro para lutar. Perto de baús, placas e da porta de casa, aperte E ou o botão ✋. Esc ou o botão 📜 abre o menu.' },
+  { who: 'narrador', text: 'Cada herói começou com ✨ 60 PH (Pontos de Habilidade). Aperte K (ou o botão ✨ Habilidades) para aprender o primeiro golpe especial! Vencer batalhas dá mais PH — monstros fortes dão muito mais.' },
 ];
 
 export function showTitle() {
+  playMusic('field');
   showScreen((root) => {
     const heroes = HERO_ORDER.map((id, i) => {
       const b = HERO_BOX[id], k = 0.7;
@@ -34,7 +38,7 @@ export function showTitle() {
         ${save ? '<button class="btn primary" data-a="cont">▶ Continuar</button>' : ''}
         <button class="btn ${save ? '' : 'primary'}" data-a="new">✨ Novo jogo</button>
       </div>
-      <div class="title-foot">WASD/setas: andar · E/Espaço: interagir · Esc: menu · Na batalha: teclas 1–7 e Enter</div>`;
+      <div class="title-foot">${TOUCH ? 'Arraste o dedo no lado esquerdo para andar · Toque nos botões para agir · Ligue o som do celular 🔊' : 'WASD/setas: andar · E/Espaço: interagir · Esc: menu · K: habilidades · M: som · Na batalha: teclas 1–7 e Enter'}</div>`;
     const go = async (a: string) => {
       pop();
       if (a === 'cont' && loadGame()) { await fade('', 600); showField({ graceMs: 1500 }); return; }

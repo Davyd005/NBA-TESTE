@@ -9,7 +9,10 @@ import { G, HERO_ORDER, addItem, heroStats, restoreAll, saveGame } from '../game
 import {
   BARRIER, BOSS_GROUP, BOSS_POS, CHESTS, DOOR, FieldMap, GROUPS, Group, KILLS_TO_OPEN, MH, MW, SIGNS, START, buildMap, inRiver,
 } from './fieldmap';
-import { openMenu } from './menu';
+import { MenuTab, openMenu } from './menu';
+import { playMusic, sfx } from './sfx';
+import { TOUCH, mountJoystick, touchButton } from './touch';
+import { affordable } from '../game/state';
 import { HERO_BOX, classSVG, monsterLook, monsterSVG, portraitSVG } from './sprites';
 import { H, W, choose, el, encounterFlash, fade, pushKeys, say, showScreen, toast } from './ui';
 
@@ -116,6 +119,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
     world.appendChild(prompt);
     const drawHud = () => {
       const left = Math.min(fs.wins, KILLS_TO_OPEN);
+      const pend = HERO_ORDER.reduce((a, id) => a + affordable(G.heroes[id]), 0);
       hud.innerHTML = `<div class="area"><div class="an">Floresta Inicial</div><div class="as">Floresta Sussurrante · Região 1</div></div>
         <div class="quests"><div class="qh">📜 Missões</div>
           <div class="q ${fs.barrierOpen ? 'done' : 'main'}">⭐ Derrote grupos corrompidos <b>${left}/${KILLS_TO_OPEN}</b></div>
@@ -125,9 +129,13 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
           const h = G.heroes[id], s = heroStats(h);
           return `<div class="pp"><div class="ph">${portraitSVG(h.classId!)}</div><div class="pl">Nv ${h.level}</div><div class="pb"><div style="width:${Math.max(0, h.hp / s.hp * 100)}%"></div></div><div class="pb mp"><div style="width:${Math.max(0, h.mp / s.mp * 100)}%"></div></div></div>`;
         }).join('')}</div><div class="gold">🪙 ${G.gold} <span>· 🎒 ${Object.values(G.items).reduce((a, b) => a + b, 0)} itens</span></div></div>
-        <div class="keys"><span><i>WASD</i> mover</span><span><i>Shift</i> correr</span><span><i>E</i> interagir</span><span><i>Esc</i> menu</span><span><i>H</i> voltar p/ casa</span></div>`;
+        <div class="keys"><span><i>WASD</i> mover</span><span><i>Shift</i> correr</span><span><i>E</i> interagir</span><span><i>Esc</i> menu</span><span><i>K</i> habilidades</span><span><i>M</i> som</span><span><i>H</i> voltar p/ casa</span></div>
+        <div class="hudbtns"><button class="btn hb ${pend ? 'glow' : ''}" data-hb="hab">✨ Habilidades <i>K</i>${pend ? `<span class="badge">${pend}</span>` : ''}</button><button class="btn hb" data-hb="menu">📜 Menu <i>Esc</i></button></div>
+        ${pend ? `<div class="phnote" data-hb="hab">✨ Você pode aprender <b>${pend}</b> habilidade${pend > 1 ? 's' : ''}! ${TOUCH ? 'Toque aqui' : 'Aperte <i>K</i>'}</div>` : ''}`;
+      hud.querySelectorAll('[data-hb]').forEach((b) => b.addEventListener('click', () => openTab((b as HTMLElement).dataset.hb === 'hab' ? 'hab' : 'status')));
     };
     drawHud();
+    playMusic('field');
 
     // ---- input
     const keys = new Set<string>();
@@ -138,6 +146,15 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
     window.addEventListener('keyup', ku);
     const blur = () => keys.clear();
     window.addEventListener('blur', blur);
+
+    // controles de toque (celular): joystick à esquerda, botão de ação à direita
+    const joy = { x: 0, y: 0 };
+    let actBtn: HTMLElement | null = null;
+    let unJoy = () => {};
+    if (TOUCH) {
+      unJoy = mountJoystick(root, joy, () => busy);
+      actBtn = touchButton(root, 'act', '<b>✋</b><span>Interagir</span>', 'e');
+    }
 
     type Inter = { label: string; x: number; y: number; act: () => Promise<void> };
     const interactables = (): Inter[] => {
@@ -154,6 +171,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
       const c = CHESTS.find((x) => x.id === id)!;
       fs.chests.push(id);
       refreshChests();
+      sfx.chest();
       for (const l of c.loot) { addItem(l.item, l.n); toast(`${itemIcon(l.item)} ${itemName(l.item)} ×${l.n}`, 'good'); }
       drawHud();
     };
@@ -174,15 +192,24 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
       await say(BOSS_INTRO);
       stop();
       fs.x = BOSS_POS.x; fs.y = BOSS_POS.y + 90;
+      sfx.encounter();
       await encounterFlash();
       startBattle(BOSS_GROUP, { boss: true });
     };
+
+    // Menu e Árvore de Habilidades: só abrem fora da batalha, quando nada mais está acontecendo
+    function openTab(tab: MenuTab) {
+      if (busy) return;
+      busy = true; keys.clear(); sfx.select();
+      openMenu(() => { busy = false; drawHud(); }, tab);
+    }
 
     const pop = pushKeys((e) => {
       if (busy) return true;
       const k = e.key.toLowerCase();
       if ((k === 'e' || k === ' ' || k === 'enter') && near) { const n = near; busy = true; keys.clear(); n.act().finally(() => { busy = false; drawHud(); }); }
-      else if (k === 'escape' || k === 'i') { busy = true; keys.clear(); openMenu(() => { busy = false; drawHud(); }); }
+      else if (k === 'escape' || k === 'i') openTab('status');
+      else if (k === 'k') openTab('hab');
       else if (k === 'h') {
         busy = true; keys.clear();
         fade('', 700).then(() => { fs.x = START.x; fs.y = START.y; for (const w of walkers) { w.x = fs.x; w.y = fs.y; } for (const t of trail) { t.x = fs.x; t.y = fs.y; } busy = false; });
@@ -210,6 +237,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       let mx = 0, my = 0;
+      if (!busy && (joy.x || joy.y)) { mx = joy.x; my = joy.y; }
       if (!busy) {
         if (keys.has('arrowleft') || keys.has('a')) mx -= 1;
         if (keys.has('arrowright') || keys.has('d')) mx += 1;
@@ -218,7 +246,9 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
       }
       const moving = mx !== 0 || my !== 0;
       if (moving) {
-        const l = Math.hypot(mx, my), sp = (keys.has('shift') ? 420 : 270) * dt;
+        // joystick: puxar só um pouco = andar devagar; até a borda = correr
+        const l = Math.hypot(mx, my), push = Math.min(1, l);
+        const sp = (keys.has('shift') || (joy.x || joy.y ? push > 0.92 : false) ? 420 : 270) * dt * (joy.x || joy.y ? Math.max(0.45, push) : 1);
         const nx = lead.x + (mx / l) * sp, ny = lead.y + (my / l) * sp;
         if (!solid(nx, ny)) { lead.x = nx; lead.y = ny; }
         else if (!solid(nx, lead.y)) lead.x = nx;
@@ -262,6 +292,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
         if (!busy && r.grace <= 0 && d < 46) {
           busy = true;
           stop();
+          sfx.encounter();
           encounterFlash().then(() => startBattle(r.g.members, { groupId: r.g.id }));
           return;
         }
@@ -279,6 +310,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
         prompt.style.left = near.x + 'px';
         prompt.style.top = near.y - 150 + 'px';
       } else prompt.style.display = 'none';
+      if (actBtn && actBtn.classList.contains('on') !== !!near) actBtn.classList.toggle('on', !!near);
 
       // camera
       camX = Math.max(0, Math.min(MW - W, lead.x - W / 2));
@@ -312,6 +344,7 @@ export function showField(opts: { graceMs?: number; intro?: Line[]; onIntroDone?
       window.removeEventListener('keydown', kd);
       window.removeEventListener('keyup', ku);
       window.removeEventListener('blur', blur);
+      unJoy();
     };
   });
 }

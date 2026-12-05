@@ -4,12 +4,17 @@ import { forestBg3 } from '../art2/bg3';
 import { CLASSES, XP_TO_NEXT } from '../data/classes';
 import { CONSUMABLES, itemIcon, itemName } from '../data/items';
 import { SPECIES, TIER_NAMES } from '../data/monsters';
-import { skill } from '../data/skills';
-import { ELEMENT_INFO, Element, HeroId, MascotId, STATUS_INFO, Skill } from '../data/types';
+import { SKILLS, skill } from '../data/skills';
+import { phFor } from '../data/evolutions';
+import { HeroId, MascotId, STATUS_INFO, Skill } from '../data/types';
 import { Battle, Ev, Unit } from '../game/battle';
-import { G, achievementName, addItem, checkAchievements, giveXp } from '../game/state';
+import { G, achievementName, addItem, affordable, checkAchievements, giveXp } from '../game/state';
 import { HERO_BOX, classSVG, mascotArt, monsterBox, monsterLook, monsterSVG, portraitSVG } from './sprites';
 import { el, pushKeys, showScreen, sleep, toast } from './ui';
+import { Fx, statusFx } from './vfx';
+import { Body, HitStyle, cast, healFx, hitFx } from './fxmap';
+import { playMusic, sfx } from './sfx';
+import { TOUCH } from './touch';
 
 export type BattleResult = 'win' | 'lose' | 'fled';
 
@@ -20,17 +25,17 @@ const HERO_SLOTS: Slot[] = [
   { x: 605, y: 592, d: 0.82 }, // posição 1 (Letron): mais longe
   { x: 386, y: 645, d: 0.9 },  // posição 2 (Byle): no meio
 ];
-const ENEMY_SLOTS: Slot[] = [{ x: 1070, y: 695, d: 1 }, { x: 1300, y: 585, d: 0.85 }, { x: 1450, y: 705, d: 0.95 }];
+const ENEMY_SLOTS: Slot[] = [{ x: 1060, y: 695, d: 1 }, { x: 1255, y: 575, d: 0.82 }, { x: 1470, y: 702, d: 0.93 }];
 const BOSS_SLOTS: Slot[] = [{ x: 950, y: 705, d: 0.78 }, { x: 1335, y: 708, d: 0.93 }, { x: 860, y: 565, d: 0.6 }];
 
 interface View { u: Unit; el: HTMLElement; x: number; y: number; w: number; h: number; feet: number }
 
-const EL_COLOR = (e: Element) => ELEMENT_INFO[e]?.color ?? '#fff';
 
-export function runBattle(members: { species: string; level: number }[], opts: { boss?: boolean; groupId?: string } = {}): Promise<BattleResult> {
+export function runBattle(members: { species: string; level: number }[], opts: { boss?: boolean; groupId?: string; teamFull?: boolean } = {}): Promise<BattleResult> {
   return new Promise((resolve) => {
     showScreen((root) => {
       const b = new Battle(members, 'floresta');
+      if (opts.teamFull) b.teamBar = 100;
       root.innerHTML = `<div class="bt"><div class="bg">${forestBg3()}</div><div class="units"></div><div class="fxl"></div></div>
         <div class="panel"><div class="cards3"></div><div class="cmd"></div></div>`;
       const unitsL = root.querySelector('.units') as HTMLElement;
@@ -119,10 +124,21 @@ export function runBattle(members: { species: string; level: number }[], opts: {
         cardsEl.querySelectorAll('.hc').forEach((c) => c.addEventListener('click', () => cardClick?.(+(c as HTMLElement).dataset.uid!)));
       };
       let cardClick: ((uid: number) => void) | null = null;
-      const refresh = () => { syncUnits(); drawCards(); };
+      const refresh = () => {
+        syncUnits(); drawCards();
+        const tb = cmdEl.querySelector('.tb');
+        if (tb) tb.outerHTML = teamBarHtml();
+      };
 
       // ---------- fx helpers ----------
-      const headOf = (u: Unit) => { const v = views.get(u.uid)!; return { x: v.x, y: v.y - v.h * v.feet * 0.78 }; };
+      const btEl = root.querySelector('.bt') as HTMLElement;
+      const FX = new Fx(fxL, btEl);
+      FX.ambient = b.isBoss
+        ? () => { if (Math.random() < 0.6) FX.emit(1, () => ({ x: Math.random() * 1600, y: 920, vx: (Math.random() - 0.5) * 30, vy: -40 - Math.random() * 50, c: '#c77dff', s0: 3 + Math.random() * 4, s1: 0, a0: 0.8, max: 8, drag: 0 })); }
+        : () => {
+          if (Math.random() < 0.35) FX.emit(1, () => ({ x: Math.random() * 1600, y: 260 + Math.random() * 460, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.5) * 20, c: '#e8f07a', s0: 2 + Math.random() * 3, s1: 0, a0: 0.9, max: 4 + Math.random() * 3, drag: 0 }));
+          if (Math.random() < 0.12) FX.emit(1, () => ({ x: Math.random() * 1700, y: -10, vx: -20 - Math.random() * 40, vy: 40 + Math.random() * 40, ax: Math.sin(Math.random() * 6) * 20, shape: 'leaf', add: false, c: ['#5a9a3a', '#7ab84a', '#c8a84a'][Math.floor(Math.random() * 3)], s0: 6, s1: 6, a0: 0.9, a1: 0.6, max: 12, vr: 2, drag: 0 }));
+        };
       const midOf = (u: Unit) => { const v = views.get(u.uid)!; return { x: v.x, y: v.y - v.h * v.feet * 0.5 }; };
       const fx = (cls: string, html: string, x: number, y: number, ms = 1200, style = '') => {
         const e = el('div', cls, html);
@@ -133,99 +149,120 @@ export function runBattle(members: { species: string; level: number }[], opts: {
       };
       const num = (u: Unit, text: string, cls = '') => {
         if (!views.has(u.uid)) return;
-        const p = headOf(u);
-        fx('num ' + cls, text, p.x + (Math.random() * 40 - 20), p.y + (Math.random() * 30 - 15));
+        const v = views.get(u.uid)!;
+        const y = v.y - v.h * v.feet * (u.side === 'enemy' ? 0.55 : 0.7);
+        fx('num ' + cls, text, v.x + (Math.random() * 40 - 20), y + (Math.random() * 30 - 15));
       };
-      const label = (u: Unit, text: string) => { if (!views.has(u.uid)) return; const p = headOf(u); fx('lbl', text, p.x + 40, p.y - 50); };
+      const label = (u: Unit, text: string) => { if (!views.has(u.uid)) return; const p = midOf(u); fx('lbl', text, p.x + 30, p.y + 20); };
       const banner = (text: string, cls = '') => {
         root.querySelectorAll('.banner:not(.team)').forEach((n) => n.remove());
-        return fx('banner ' + cls, text, 0, 0, cls.includes('team') ? 1500 : 1100, 'left:50%');
+        return fx('banner ' + cls, text, 0, 0, cls.includes('team') ? 1800 : 1300, 'left:50%');
       };
       const shake = (u: Unit) => { const v = views.get(u.uid); if (!v) return; v.el.classList.remove('hit'); void v.el.offsetWidth; v.el.classList.add('hit'); setTimeout(() => v.el.classList.remove('hit'), 360); };
-      const boom = (x: number, y: number, color: string, size = 160) =>
-        fx('boom', '', x, y, 600, `width:${size}px;height:${size}px;background:radial-gradient(circle,#fff 0%,${color} 35%,${color}00 70%)`);
-      const sparks = (u: Unit, glyph: string) => { const p = midOf(u); for (let i = 0; i < 5; i++) fx('spark', glyph, p.x + (Math.random() * 120 - 60), p.y + (Math.random() * 80 - 20), 950, `animation-delay:${i * 70}ms`); };
-      const lunge = async (a: Unit, t: Unit) => {
-        const va = views.get(a.uid), vt = views.get(t.uid);
-        if (!va || !vt) return;
-        const dx = (vt.x - va.x) * 0.55 - Math.sign(vt.x - va.x) * (vt.w * 0.35), dy = (vt.y - va.y) * 0.55;
-        va.el.style.transform = `translate(${dx}px,${dy}px)`;
-        va.el.style.zIndex = '800';
-        await sleep(230);
-        setTimeout(() => { va.el.style.transform = ''; setTimeout(() => (va.el.style.zIndex = String(Math.round(va.y))), 250); }, 160);
+      const body = (u: Unit): Body => {
+        const v = views.get(u.uid)!;
+        const hh = v.h * v.feet;
+        return { x: v.x, y: v.y - hh * (u.side === 'enemy' ? 0.42 : 0.5), top: v.y - hh, feet: v.y, w: v.w, h: hh, side: u.side, boss: !!u.boss };
       };
-      const shoot = async (a: Unit, t: Unit, color: string) => {
-        const from = midOf(a), to = midOf(t);
-        const p = fx('proj', '', from.x, from.y, 600, `background:radial-gradient(circle,#fff,${color} 50%,${color}00 72%);box-shadow:0 0 18px ${color};transition:left .26s linear,top .26s linear`);
-        await sleep(20);
-        p.style.left = `${to.x}px`; p.style.top = `${to.y}px`;
-        await sleep(260);
-        p.remove();
+      const lungeOf = (a: Unit) => async (t: Body, mode: 'dash' | 'jump' | 'spin' = 'dash') => {
+        const va = views.get(a.uid);
+        if (!va) return () => {};
+        const dir = Math.sign(t.x - va.x) || 1;
+        const dx = (t.x - va.x) - dir * (t.w * 0.38 + va.w * 0.22), dy = (t.feet - va.y) * 0.9 + 4;
+        sfx.whoosh(0.22, 0.2);
+        FX.burst(va.x, va.y - 6, 8, { c: '#c8b898', shape: 'smoke', add: false, speed: [30, 140], size: [12, 22], s1: 1.6, life: [0.4, 0.7], angle: dir > 0 ? Math.PI : 0, spread: 0.6, grav: -30 });
+        va.el.style.transition = mode === 'jump' ? 'transform .3s cubic-bezier(.3,-.7,.6,1)' : mode === 'spin' ? 'transform .32s ease-in' : 'transform .2s ease-in';
+        va.el.style.zIndex = '900';
+        va.el.style.transform = `translate(${dx}px,${dy}px)${mode === 'spin' ? ' rotate(360deg)' : ''}`;
+        await sleep(mode === 'dash' ? 200 : 300);
+        return () => {
+          va.el.style.transition = 'transform .32s ease-out';
+          va.el.style.transform = '';
+          setTimeout(() => { va.el.style.zIndex = String(Math.round(va.y)); va.el.style.transition = ''; }, 340);
+        };
       };
-      const pulse = (a: Unit) => { const v = views.get(a.uid); if (!v) return; v.el.style.transform = 'translateY(-14px) scale(1.04)'; setTimeout(() => (v.el.style.transform = ''), 260); };
+      const fadeOf = (a: Unit) => (alpha: number, ms: number) => { const v = views.get(a.uid); if (!v) return; v.el.style.opacity = String(alpha); setTimeout(() => (v.el.style.opacity = ''), ms); };
+      const STATUS_SND: Record<string, () => void> = { veneno: sfx.poison, sono: sfx.sleep, atordoado: sfx.stun, congelado: sfx.ice, queimadura: () => sfx.fire(false), maldicao: sfx.debuff, cego: sfx.debuff, atkDown: sfx.debuff, defDown: sfx.debuff, magDown: sfx.debuff };
 
       // ---------- event player ----------
       const play = async (evs: Ev[]) => {
-        for (const ev of evs) {
+        let back: (() => void) | null = null;
+        let style: HitStyle = 'element', scale = 1, quiet = false, hitDelay = 330, nHit = 0;
+        for (let i = 0; i < evs.length; i++) {
+          const ev = evs[i];
           if (!alive) return;
           switch (ev.t) {
-            case 'team': {
-              fx('flash', '', 0, 0, 600);
-              banner(`🤝 ${ev.name}!`, 'team');
-              await sleep(900);
-              break;
-            }
+            case 'team': banner(`🤝 ${ev.name}!`, 'team'); break;
             case 'act': {
-              const heroSide = ev.actor.side === 'hero';
-              if (ev.name !== 'Defender' || true) banner(`${ev.icon ?? ''} ${ev.name}`, heroSide ? 'hero' : '');
-              const color = EL_COLOR(ev.element);
-              const foes = ev.targets.filter((t) => t.side !== ev.actor.side && views.has(t.uid));
-              if (ev.anim === 'melee' && foes[0]) await lunge(ev.actor, foes[0]);
-              else if (ev.anim === 'projectile' && foes.length) { pulse(ev.actor); await Promise.all(foes.map((t) => shoot(ev.actor, t, color))); }
-              else if (ev.anim === 'magic' || ev.anim === 'multi') {
-                pulse(ev.actor);
-                await sleep(200);
-                if (ev.anim === 'multi') fx('flash', '', 0, 0, 600);
-                for (const t of foes) { const m = midOf(t); boom(m.x, m.y, color, t.boss ? 300 : 200); }
-                await sleep(260);
-              } else {
-                pulse(ev.actor);
-                for (const t of ev.targets) if (views.has(t.uid)) sparks(t, ev.anim === 'heal' ? '✚' : '✦');
-                await sleep(380);
-              }
+              back?.(); back = null;
+              banner(`${ev.icon ?? ''} ${ev.name}`, ev.actor.side === 'hero' ? 'hero' : '');
+              const nextAct = evs.findIndex((e, j) => j > i && e.t === 'act');
+              const hits = evs.slice(i + 1, nextAct < 0 ? undefined : nextAct).filter((e) => e.t === 'hit' || e.t === 'miss').length;
+              const sk = ev.skillId ? SKILLS[ev.skillId] : undefined;
+              const ts = ev.targets.filter((t) => views.has(t.uid)).map(body);
+              if (!views.has(ev.actor.uid)) break;
+              const out = await cast(ev.skillId ?? '', ev.anim, sk?.kind ?? '', {
+                fx: FX, a: body(ev.actor), ts, evo: !!sk?.evoOf, el: ev.element, hits, classId: ev.actor.classId,
+                lunge: lungeOf(ev.actor), fade: fadeOf(ev.actor),
+              });
+              back = out.back ?? null; style = out.style ?? 'element'; scale = out.scale ?? 1; quiet = !!out.quiet; nHit = 0;
+              hitDelay = Math.max(95, 330 - hits * 28);
               break;
             }
             case 'hit': {
               shake(ev.target);
-              const m = midOf(ev.target);
-              boom(m.x, m.y, EL_COLOR(ev.element), 110);
+              if (views.has(ev.target.uid) && (ev.amount > 0 || ev.absorbed)) hitFx(FX, body(ev.target), ev.element, style, ev.crit, scale, quiet && nHit > 0);
+              nHit++;
               num(ev.target, String(ev.amount), (ev.crit ? 'crit ' : '') + (ev.eff === 'weak' ? 'weak' : ''));
               if (ev.crit) label(ev.target, 'CRÍTICO!');
               else if (ev.eff === 'weak') label(ev.target, 'FRAQUEZA!');
               else if (ev.eff === 'resist') label(ev.target, 'resiste…');
               if (ev.absorbed) num(ev.target, `🛡️${ev.absorbed}`, 'small');
               refresh();
-              await sleep(330);
+              await sleep(ev.crit ? hitDelay + 120 : hitDelay);
               break;
             }
-            case 'miss': num(ev.target, 'Errou!', 'miss'); await sleep(300); break;
-            case 'heal': num(ev.target, '+' + ev.amount, 'heal'); refresh(); await sleep(280); break;
-            case 'mp': num(ev.target, `+${ev.amount} MP`, 'mp'); refresh(); await sleep(220); break;
-            case 'dot': shake(ev.target); num(ev.target, String(ev.amount), 'dot'); label(ev.target, STATUS_INFO[ev.id].icon + ' ' + STATUS_INFO[ev.id].name); refresh(); await sleep(450); break;
+            case 'miss': sfx.miss(); num(ev.target, 'Errou!', 'miss'); await sleep(300); break;
+            case 'heal': if (views.has(ev.target.uid)) { const tb = body(ev.target); FX.burst(tb.x, tb.y, 8, { c: '#8af07a', shape: 'plus', add: false, speed: [10, 50], size: [5, 9], life: [0.6, 1], grav: -100 }); } num(ev.target, '+' + ev.amount, 'heal'); refresh(); await sleep(280); break;
+            case 'mp': if (views.has(ev.target.uid)) { const tb = body(ev.target); FX.burst(tb.x, tb.y, 8, { c: '#7ad0ff', speed: [20, 80], size: [5, 9], life: [0.6, 1], grav: -80 }); } num(ev.target, `+${ev.amount} MP`, 'mp'); refresh(); await sleep(220); break;
+            case 'dot': {
+              shake(ev.target);
+              if (views.has(ev.target.uid)) { const tb = body(ev.target); statusFx(FX, tb.x, tb.y, ev.id); }
+              (STATUS_SND[ev.id] ?? sfx.punch)();
+              num(ev.target, String(ev.amount), 'dot'); label(ev.target, STATUS_INFO[ev.id].icon + ' ' + STATUS_INFO[ev.id].name); refresh(); await sleep(480);
+              break;
+            }
             case 'status': {
               const info = STATUS_INFO[ev.id];
-              if (ev.on) num(ev.target, `${info.icon} ${info.name}`, 'small');
+              if (ev.on) {
+                num(ev.target, `${info.icon} ${info.name}`, 'small');
+                if (views.has(ev.target.uid)) { const tb = body(ev.target); statusFx(FX, tb.x, tb.y, ev.id); }
+                STATUS_SND[ev.id]?.();
+              }
               refresh();
               await sleep(ev.on ? 260 : 60);
               break;
             }
-            case 'ko': refresh(); await sleep(450); break;
-            case 'revive': num(ev.target, 'De pé!', 'heal'); refresh(); await sleep(400); break;
+            case 'ko': {
+              if (views.has(ev.target.uid)) {
+                const tb = body(ev.target);
+                if (ev.target.side === 'enemy') {
+                  sfx.poof();
+                  FX.burst(tb.x, tb.y, 26, { c: ['#4a3a5a', '#6a5a7a', '#2a1a3a'], shape: 'smoke', add: false, speed: [40, 220], size: [24, 46], s1: 2, life: [0.7, 1.3], grav: -60 });
+                  FX.burst(tb.x, tb.y, 24, { c: ['#c77dff', '#ffffff', '#ffe14a'], shape: 'star', speed: [100, 380], size: [5, 10], life: [0.5, 1] });
+                  FX.light(tb.x, tb.y, 220, '#c77dff', 0.6);
+                } else { sfx.ko(); FX.burst(tb.x, tb.feet, 14, { c: '#c8b898', shape: 'smoke', add: false, speed: [40, 160], size: [16, 28], s1: 1.6, life: [0.5, 0.9] }); }
+              }
+              refresh(); await sleep(500);
+              break;
+            }
+            case 'revive': if (views.has(ev.target.uid)) { const tb = body(ev.target); healFx(FX, tb, '#fff6b0', true); } sfx.heal(); num(ev.target, 'De pé!', 'heal'); refresh(); await sleep(450); break;
             case 'text': if (ev.target && views.has(ev.target.uid)) label(ev.target, ev.text); else toast(ev.text); await sleep(500); break;
-            case 'skip': label(ev.target, `${STATUS_INFO[ev.id].icon} ${STATUS_INFO[ev.id].name}!`); await sleep(650); break;
+            case 'skip': label(ev.target, `${STATUS_INFO[ev.id].icon} ${STATUS_INFO[ev.id].name}!`); if (views.has(ev.target.uid)) { const tb = body(ev.target); statusFx(FX, tb.x, tb.y, ev.id); } STATUS_SND[ev.id]?.(); await sleep(650); break;
             case 'flee': banner('🏃 Fugiram!', 'hero'); await sleep(700); break;
           }
         }
+        back?.();
         refresh();
       };
 
@@ -242,8 +279,10 @@ export function runBattle(members: { species: string; level: number }[], opts: {
       const pickTarget = (pool: Unit[], prompt: string): Promise<Unit | null> => new Promise((res) => {
         if (!pool.length) { res(null); return; }
         let i = 0;
-        const hint = el('div', 'hint', prompt + ' · ←/→ escolhe · Enter confirma · Esc volta');
+        const hint = el('div', 'hint', prompt + (TOUCH ? ' · toque no alvo' : ' · ←/→ escolhe · Enter confirma · Esc volta'));
         root.appendChild(hint);
+        const back = el('button', 'btn tback', '↩ Voltar');
+        root.appendChild(back);
         const arrow = el('div', 'tarrow', '▼');
         fxL.appendChild(arrow);
         const mark = () => {
@@ -258,7 +297,7 @@ export function runBattle(members: { species: string; level: number }[], opts: {
           if (v) Object.assign(arrow.style, { left: `${v.x}px`, top: `${v.y - v.h * v.feet - (v.u.side === 'enemy' ? 70 : 10)}px` });
         };
         const done = (u: Unit | null) => {
-          hint.remove(); arrow.remove();
+          hint.remove(); arrow.remove(); back.remove();
           for (const v of views.values()) { v.el.classList.remove('target', 'sel'); v.el.onclick = null; v.el.onmouseenter = null; }
           cardClick = null;
           setKeys(null);
@@ -269,6 +308,7 @@ export function runBattle(members: { species: string; level: number }[], opts: {
           if (v) { v.el.onclick = () => done(u); v.el.onmouseenter = () => { i = j; mark(); }; }
         });
         cardClick = (uid) => { const u = pool.find((x) => x.uid === uid); if (u) done(u); };
+        back.addEventListener('click', () => done(null));
         // ordem visual: da esquerda para a direita
         pool.sort((a, c) => (views.get(a.uid)?.x ?? 0) - (views.get(c.uid)?.x ?? 0));
         setKeys((e) => {
@@ -292,10 +332,13 @@ export function runBattle(members: { species: string; level: number }[], opts: {
 
       const listMenu = <T,>(rows: { html: string; off: boolean; v: T }[], empty: string): Promise<T | null> => new Promise((res) => {
         closeSub();
-        const box = el('div', 'sub', rows.length ? rows.map((r, i) => `<div class="sk ${r.off ? 'off' : ''}" data-i="${i}">${r.html.replace('{n}', String(i + 1))}</div>`).join('') : `<div class="hl" style="padding:10px">${empty}</div>`);
+        const box = el('div', 'sub', (rows.length ? rows.map((r, i) => `<div class="sk ${r.off ? 'off' : ''}" data-i="${i}">${r.html.replace('{n}', String(i + 1))}</div>`).join('') : `<div class="hl" style="padding:10px">${empty}</div>`) + '<div class="sk back" data-back="1">↩ Voltar</div>');
         root.appendChild(box);
         const done = (v: T | null) => { box.remove(); setKeys(null); res(v); };
-        box.querySelectorAll('.sk').forEach((d) => d.addEventListener('click', () => { const r = rows[+(d as HTMLElement).dataset.i!]; if (!r.off) done(r.v); }));
+        box.querySelectorAll('.sk').forEach((d) => d.addEventListener('click', () => {
+          if ((d as HTMLElement).dataset.back) { done(null); return; }
+          const r = rows[+(d as HTMLElement).dataset.i!]; if (!r.off) done(r.v);
+        }));
         setKeys((e) => {
           const n = parseInt(e.key, 10);
           if (n >= 1 && n <= rows.length && !rows[n - 1].off) done(rows[n - 1].v);
@@ -447,25 +490,29 @@ export function runBattle(members: { species: string; level: number }[], opts: {
       const finish = async (res: BattleResult) => {
         setKeys(null);
         b.commit();
+        playMusic(null);
         if (res === 'win') {
+          sfx.victory();
           banner('🏆 Vitória!', 'hero');
-          await sleep(1100);
+          await sleep(1300);
           await rewards();
         } else if (res === 'lose') {
+          sfx.defeat();
           banner('💤 Derrota…');
-          await sleep(1400);
+          await sleep(1600);
         }
         alive = false;
         resolve(res);
       };
 
       const rewards = () => new Promise<void>((done) => {
-        let xpEach = 0, gold = 0;
+        let xpEach = 0, gold = 0, ph = 0;
         const loot: string[] = [...b.stolenItems];
         for (const e of b.enemies) {
           const sp = SPECIES[e.id];
           xpEach += sp.xp * (1 + 0.12 * (e.level - 1)) * XP_MULT;
           gold += Math.round(sp.gold * (1 + 0.1 * (e.level - 1)));
+          ph += phFor(sp.xp, e.level, !!e.boss);
           for (const d of sp.drops) if (Math.random() < d.chance) loot.push(d.item);
         }
         xpEach = Math.round(xpEach);
@@ -475,6 +522,7 @@ export function runBattle(members: { species: string; level: number }[], opts: {
         const ups = (['neymur', 'letron', 'byle'] as HeroId[]).map((id) => {
           const h = G.heroes[id];
           if (h.hp <= 0) h.hp = 1; // quem caiu levanta com 1 de vida depois da vitória
+          h.ph += ph;
           return { id, ...giveXp(id, xpEach) };
         });
         const ach = checkAchievements();
@@ -483,7 +531,7 @@ export function runBattle(members: { species: string; level: number }[], opts: {
         ov.style.zIndex = '3000';
         ov.innerHTML = `<div class="modal wide"><div class="modal-body res">
           <h2>Vitória!</h2>
-          <div class="loot">⭐ +${xpEach} XP para cada · 🪙 +${gold} ouro</div>
+          <div class="loot">⭐ +${xpEach} XP · <span style="color:#c9a6ff">✨ +${ph} PH</span> para cada · 🪙 +${gold} ouro</div>
           <div class="loot" style="font-size:18px;color:#cfd6ff">Itens: ${lootTxt}</div>
           <div class="lv">${ups.map((u) => {
             const h = G.heroes[u.id];
@@ -491,18 +539,24 @@ export function runBattle(members: { species: string; level: number }[], opts: {
               <div class="hn" style="font-size:22px">${u.id[0].toUpperCase() + u.id.slice(1)} <span>Nv ${h.level}</span></div>
               <div class="bar gteam" style="height:12px;margin:6px 0"><div style="width:${(h.xp / XP_TO_NEXT(h.level)) * 100}%"></div></div>
               ${u.levels ? `<div class="up">▲ Subiu de nível!</div>` : `<div class="hl">${h.xp}/${XP_TO_NEXT(h.level)} XP</div>`}
-              ${u.newSkills.map((s) => `<div class="ns">Nova habilidade: ${s}</div>`).join('')}</div>`;
+              <div class="hl">✨ PH: <b>${h.ph}</b></div>
+              ${u.newSkills.map((s) => `<div class="ns">Liberada para aprender: ${s}</div>`).join('')}
+              ${affordable(h) ? `<div class="ns" style="color:#c9a6ff">✨ Pode aprender/evoluir ${affordable(h)} habilidade${affordable(h) > 1 ? 's' : ''}!</div>` : ''}</div>`;
           }).join('')}</div>
+          ${ups.some((u) => affordable(G.heroes[u.id])) ? '<div class="hl" style="margin-bottom:10px">Abra a Árvore de Habilidades no mapa: ' + (TOUCH ? 'botão <b>✨ Habilidades</b>' : 'tecla <b>K</b> (ou Esc → Habilidades)') + '.</div>' : ''}
           <button class="btn primary">Continuar ▶</button></div></div>`;
         root.appendChild(ov);
+        sfx.coin();
+        if (ups.some((u) => u.levels)) setTimeout(() => sfx.levelUp(), 350);
         let closed = false;
         const close = () => { if (closed) return; closed = true; pop(); ov.remove(); for (const a of ach) toast(`🏅 Conquista: ${achievementName(a)}`, 'good'); done(); };
         ov.querySelector('button')!.addEventListener('click', close);
         const pop = pushKeys((e) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape' || e.key === 'e') close(); return true; });
       });
 
+      playMusic(b.isBoss ? 'boss' : 'battle');
       loop();
-      return () => { alive = false; setKeys(null); };
+      return () => { alive = false; setKeys(null); FX.destroy(); };
     });
   });
 }

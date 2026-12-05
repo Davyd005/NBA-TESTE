@@ -2,6 +2,7 @@
 import { Line, SPEAKER_NAMES } from '../data/story';
 import { HeroId } from '../data/types';
 import { G } from '../game/state';
+import { TOUCH } from './touch';
 import { DEFAULT_CLASS, OTHER_PORTRAITS, bossPortrait, portraitSVG } from './sprites';
 
 export const W = 1600, H = 900;
@@ -14,6 +15,8 @@ export function initStage() {
     stage.style.transform = `translate(-50%, -50%) scale(${s})`;
   };
   window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', () => setTimeout(fit, 250));
+  window.visualViewport?.addEventListener('resize', fit);
   fit();
   window.addEventListener('keydown', (e) => {
     const top = keyStack[keyStack.length - 1];
@@ -91,7 +94,7 @@ export function say(lines: Line[]): Promise<void> {
       box.className = 'dialog' + (l.who === 'narrador' ? ' narrador' : '') + (l.who === 'misterio' ? ' misterio' : '') + (l.who === 'carvalho' ? ' boss' : '');
       box.innerHTML = `${l.who !== 'narrador' ? `<div class="dlg-portrait">${portrait(l.who)}</div>` : ''}
         <div class="dlg-body">${name ? `<div class="dlg-name">${name}</div>` : ''}<div class="dlg-text"></div></div>
-        <div class="dlg-next">▼ Espaço / Clique</div>`;
+        <div class="dlg-next">▼ ${TOUCH ? 'Toque' : 'Espaço / Clique'}</div>`;
       const t = box.querySelector('.dlg-text') as HTMLElement;
       let n = 0;
       if (typing) clearInterval(typing);

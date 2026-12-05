@@ -36,7 +36,7 @@ export interface Unit {
 }
 
 export type Ev =
-  | { t: 'act'; actor: Unit; name: string; anim: string; element: Element; targets: Unit[]; icon?: string }
+  | { t: 'act'; actor: Unit; name: string; anim: string; element: Element; targets: Unit[]; icon?: string; skillId?: string }
   | { t: 'hit'; target: Unit; amount: number; crit: boolean; eff: 'weak' | 'resist' | 'normal'; element: Element; hpAfter: number; absorbed: number }
   | { t: 'miss'; target: Unit }
   | { t: 'heal'; target: Unit; amount: number; hpAfter: number }
@@ -320,7 +320,7 @@ export class Battle {
       default: targets = chosen && pool.includes(chosen) ? [chosen] : pool.length ? [pick(pool)] : [];
     }
     const baseEl: Element = sk.element ?? (sk.kind === 'phys' && a.weaponElement && isBasic(a, sk) ? a.weaponElement : 'fisico');
-    evs.push({ t: 'act', actor: a, name: sk.name, anim: sk.anim ?? 'melee', element: baseEl, targets: [...new Set(targets)], icon: sk.icon });
+    evs.push({ t: 'act', actor: a, name: sk.name, anim: sk.anim ?? 'melee', element: baseEl, targets: [...new Set(targets)], icon: sk.icon, skillId: sk.id });
 
     if (sk.id === 'defender') {
       const mp = Math.round(a.stats.mp * 0.05);
@@ -342,6 +342,10 @@ export class Battle {
           const el = sk.randomElements ? pick(sk.randomElements) : baseEl;
           const dealt = this.damage(a, t, sk, el, sk.power ?? 1, evs);
           if (dealt > 0 || sk.kind === 'mag') for (const s of sk.statuses ?? []) this.applyStatus(a, t, s, evs);
+        }
+        // respingo das habilidades evoluídas: parte do golpe atinge os outros inimigos
+        if (sk.splash && targets.length === 1) {
+          for (const o of this.opponents(a)) if (o !== t && o.hp > 0) this.damage(a, o, sk, baseEl, (sk.power ?? 1) * sk.splash, evs, { noCrit: true });
         }
       } else if (sk.kind === 'heal') {
         if (sk.revive) {
@@ -400,7 +404,7 @@ export class Battle {
     if (it.target === 'allAllies') targets = this.aliveActive();
     else if (it.target === 'allEnemies') targets = this.aliveEnemies();
     else if (target) targets = [target];
-    evs.push({ t: 'act', actor: a, name: it.name, anim: it.damage ? 'projectile' : 'heal', element: it.element ?? 'luz', targets, icon: it.icon });
+    evs.push({ t: 'act', actor: a, name: it.name, anim: it.damage ? 'projectile' : 'heal', element: it.element ?? 'luz', targets, icon: it.icon, skillId: 'item:' + itemId });
     for (const t of targets) {
       if (it.revive) { if (t.hp <= 0) { t.hp = Math.round(t.stats.hp * it.revive); evs.push({ t: 'revive', target: t, hpAfter: t.hp }); } continue; }
       if (it.damage) {
@@ -457,7 +461,7 @@ export class Battle {
     const heroes = this.aliveActive().filter((u) => u.kind === 'hero');
     const element: Element = info.b === 'enfermeira' ? 'luz' : info.b === 'bruxa' ? 'sombra' : pick(['fogo', 'gelo', 'raio'] as Element[]);
     evs.push({ t: 'team', name: info.name });
-    evs.push({ t: 'act', actor: a, name: info.name, anim: 'multi', element, targets: this.aliveEnemies(), icon: '🤝' });
+    evs.push({ t: 'act', actor: a, name: info.name, anim: 'multi', element, targets: this.aliveEnemies(), icon: '🤝', skillId: 'team' });
     const pseudo: Skill = { id: 'team', name: info.name, desc: '', mp: 0, target: 'allEnemies', kind: 'phys', power: 1 };
     let power = 1.25 * (info.l === 'viking' ? 1.25 : 1);
     for (const t of this.aliveEnemies()) {

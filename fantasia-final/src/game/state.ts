@@ -4,10 +4,15 @@ import { ACHIEVEMENTS, AREAS, MASCOTS } from '../data/world';
 import { ClassId, Element, HeroId, MascotId, StatKey, Stats, StatusId } from '../data/types';
 import { skill } from '../data/skills';
 import { SPECIES } from '../data/monsters';
+import { EVOLVE_COST, LEARN_COST, TIER_LEVEL, evoId, hasEvolution } from '../data/evolutions';
 
 export interface GearInstance { uid: number; id: string; plus: number }
 export interface Equip { hat: number | null; armor: number | null; weapon: number | null; acc: number | null; brooches: (number | null)[] }
-export interface HeroState { id: HeroId; classId: ClassId | null; level: number; xp: number; hp: number; mp: number; equip: Equip }
+export interface HeroState {
+  id: HeroId; classId: ClassId | null; level: number; xp: number; hp: number; mp: number; equip: Equip;
+  /** Pontos de Habilidade disponíveis, habilidades aprendidas e evoluídas (ids da classe). */
+  ph: number; learned: string[]; evolved: string[];
+}
 
 export interface GameState {
   version: number;
@@ -34,7 +39,7 @@ const SAVE_KEY = 'fantasia_final_save_v1';
 export let G: GameState = newGame();
 
 export function newGame(): GameState {
-  const mk = (id: HeroId): HeroState => ({ id, classId: null, level: 1, xp: 0, hp: 1, mp: 1, equip: { hat: null, armor: null, weapon: null, acc: null, brooches: [null, null] } });
+  const mk = (id: HeroId): HeroState => ({ id, classId: null, level: 1, xp: 0, hp: 1, mp: 1, equip: { hat: null, armor: null, weapon: null, acc: null, brooches: [null, null] }, ph: 0, learned: [], evolved: [] });
   return {
     version: 1,
     heroes: { neymur: mk('neymur'), letron: mk('letron'), byle: mk('byle') },
@@ -73,10 +78,12 @@ export function chooseClass(hero: HeroId, cls: ClassId) {
   h.equip.weapon = w.uid;
 }
 
+/** PH de presente no começo: dá para aprender a 1ª habilidade logo de cara. */
+export const START_PH = 60;
 export function finishClassSetup() {
   const p = addGear('pulseira_amizade');
   G.heroes.neymur.equip.acc = p.uid;
-  for (const id of HERO_ORDER) fullRestore(id);
+  for (const id of HERO_ORDER) { fullRestore(id); G.heroes[id].ph = START_PH; }
   G.mascots.hp = mascotMaxHp();
 }
 
@@ -145,9 +152,56 @@ export function heroWeaponElement(h: HeroState): Element | undefined {
   return w ? GEAR[w.id].element : undefined;
 }
 
+/** Habilidades usáveis em batalha: o ataque básico mais as aprendidas (na forma evoluída, se for o caso). */
 export function heroSkills(h: HeroState) {
   const c = CLASSES[h.classId!];
-  return c.skills.filter((s) => s.lv <= h.level).map((s) => skill(s.id));
+  return c.skills.filter((s, i) => i === 0 || h.learned.includes(s.id)).map((s) => skill(h.evolved.includes(s.id) ? evoId(s.id) : s.id));
+}
+
+export interface TreeEntry { idx: number; id: string; reqLv: number; learnCost: number; evoCost: number; learned: boolean; evolved: boolean; canEvolve: boolean }
+export function skillTree(h: HeroState): TreeEntry[] {
+  return CLASSES[h.classId!].skills.map((s, i) => ({
+    idx: i, id: s.id, reqLv: TIER_LEVEL[i], learnCost: LEARN_COST[i], evoCost: EVOLVE_COST[i],
+    learned: i === 0 || h.learned.includes(s.id), evolved: h.evolved.includes(s.id), canEvolve: i > 0 && hasEvolution(s.id),
+  }));
+}
+
+export function learnSkill(id: HeroId, skillId: string): string | null {
+  const h = G.heroes[id];
+  const e = skillTree(h).find((x) => x.id === skillId);
+  if (!e || e.learned) return 'Já aprendida.';
+  if (h.level < e.reqLv) return `Requer nível ${e.reqLv}.`;
+  if (h.ph < e.learnCost) return `Faltam ${e.learnCost - h.ph} PH.`;
+  h.ph -= e.learnCost;
+  h.learned.push(skillId);
+  return null;
+}
+
+export function evolveSkill(id: HeroId, skillId: string): string | null {
+  const h = G.heroes[id];
+  const e = skillTree(h).find((x) => x.id === skillId);
+  if (!e || !e.learned || !e.canEvolve) return 'Não pode evoluir.';
+  if (e.evolved) return 'Já evoluída.';
+  if (h.ph < e.evoCost) return `Faltam ${e.evoCost - h.ph} PH.`;
+  h.ph -= e.evoCost;
+  h.evolved.push(skillId);
+  return null;
+}
+
+/** Quantas habilidades o herói já pode aprender ou evoluir com os PH atuais. */
+export function affordable(h: HeroState): number {
+  if (!h.classId) return 0;
+  return skillTree(h).filter((e) => (!e.learned && h.level >= e.reqLv && h.ph >= e.learnCost) || (e.learned && e.canEvolve && !e.evolved && h.ph >= e.evoCost)).length;
+}
+
+/** Saves antigos (habilidades por nível) viram o novo sistema sem perder nada. */
+export function migrateHeroes() {
+  for (const id of HERO_ORDER) {
+    const h = G.heroes[id];
+    h.ph ??= 0;
+    h.evolved ??= [];
+    if (!h.learned) h.learned = h.classId ? CLASSES[h.classId].skills.filter((s, i) => i > 0 && s.lv <= h.level).map((s) => s.id) : [];
+  }
 }
 
 export function fullRestore(id: HeroId) {
@@ -194,7 +248,8 @@ export function giveXp(id: HeroId, xp: number): { levels: number; newSkills: str
     const after = heroStats(h);
     h.hp += after.hp - before.hp;
     h.mp += after.mp - before.mp;
-    for (const s of CLASSES[h.classId!].skills) if (s.lv === h.level) newSkills.push(skill(s.id).name);
+    // habilidades que passam a poder ser compradas com PH neste nível
+    CLASSES[h.classId!].skills.forEach((s, i) => { if (i > 0 && TIER_LEVEL[i] === h.level && !h.learned.includes(s.id)) newSkills.push(skill(s.id).name); });
   }
   return { levels, newSkills };
 }
@@ -270,6 +325,7 @@ export function loadGame(): boolean {
     const g = JSON.parse(raw) as GameState;
     const base = newGame();
     G = { ...base, ...g, stats: { ...base.stats, ...g.stats }, flags: { ...g.flags } };
+    migrateHeroes();
     return true;
   } catch { return false; }
 }

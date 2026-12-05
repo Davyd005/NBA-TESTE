@@ -46,6 +46,10 @@ export interface Skill {
   mpRestore?: number;
   healPct?: number;
   anim?: AnimKind;
+  /** Fração do dano que respinga nos outros inimigos. */
+  splash?: number;
+  /** Versão evoluída: id da habilidade original. */
+  evoOf?: string;
   icon?: string;
 }
 

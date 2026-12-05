@@ -2,6 +2,7 @@
 import { CLASSES } from '../src/data/classes';
 import { SPECIES } from '../src/data/monsters';
 import { skill } from '../src/data/skills';
+import { phFor } from '../src/data/evolutions';
 import { Battle, Unit } from '../src/game/battle';
 import * as st from '../src/game/state';
 import { BOSS_GROUP, GROUPS } from '../src/play/fieldmap';
@@ -60,11 +61,27 @@ function fight(members: { species: string; level: number }[]): { res: string; tu
   if (res === 'win') {
     let xp = 0;
     for (const e of b.enemies) xp += SPECIES[e.id].xp * (1 + 0.12 * (e.level - 1)) * XP_MULT;
-    for (const h of st.HERO_ORDER) { if (st.G.heroes[h].hp <= 0) st.G.heroes[h].hp = 1; st.giveXp(h, Math.round(xp)); }
+    let ph = 0;
+    for (const e of b.enemies) ph += phFor(SPECIES[e.id].xp, e.level, !!SPECIES[e.id].boss);
+    for (const h of st.HERO_ORDER) { if (st.G.heroes[h].hp <= 0) st.G.heroes[h].hp = 1; st.giveXp(h, Math.round(xp)); st.G.heroes[h].ph += ph; spend(h); }
   }
   return { res, turns };
 }
 
+// jogador "guloso": aprende a habilidade nova mais barata; sem novas, evolui a mais barata
+function spend(id: any) {
+  const h = st.G.heroes[id];
+  for (let k = 0; k < 10; k++) {
+    const t = st.skillTree(h);
+    const nw = t.filter((e) => !e.learned && h.level >= e.reqLv && h.ph >= e.learnCost)[0];
+    if (nw) { st.learnSkill(id, nw.id); continue; }
+    if (t.some((e) => !e.learned && h.level >= e.reqLv)) return; // guarda PH para a próxima
+    const ev = t.filter((e) => e.learned && e.canEvolve && !e.evolved && h.ph >= e.evoCost)[0];
+    if (ev) { st.evolveSkill(id, ev.id); continue; }
+    return;
+  }
+}
+let learnedLog: string[] = [];
 const combos: [string, string, string][] = [['arqueiro', 'espartano', 'maga'], ['sniper', 'viking', 'enfermeira'], ['estilinguero', 'lutador', 'bruxa']];
 for (const [n, l, by] of combos) {
   let bossWins = 0, losses = 0, lvSum = 0, bossTurns = 0;
@@ -73,6 +90,7 @@ for (const [n, l, by] of combos) {
     st.setGame(st.newGame());
     st.chooseClass('neymur', n as any); st.chooseClass('letron', l as any); st.chooseClass('byle', by as any);
     st.finishClassSetup();
+    for (const h of st.HERO_ORDER) spend(h);
     let since = 0;
     for (const g of GROUPS) {
       const o = fight(g.members);
@@ -82,8 +100,10 @@ for (const [n, l, by] of combos) {
     }
     st.restoreAll();
     lvSum += st.G.heroes.neymur.level;
+    if (r === 0) learnedLog.push(st.HERO_ORDER.map((h) => { const x = st.G.heroes[h]; return `${h} nv${x.level} ${x.learned.length} aprendidas/${x.evolved.length} evoluídas, sobra ${x.ph} PH`; }).join(' | '));
     const o = fight(BOSS_GROUP);
     if (o.res === 'win') { bossWins++; bossTurns += o.turns; }
   }
+  console.log(learnedLog.pop());
   console.log(`${n}/${l}/${by}: nível médio antes do chefe ${(lvSum / RUNS).toFixed(1)} · derrotas no caminho ${losses}/${RUNS * GROUPS.length} · chefe vencido ${bossWins}/${RUNS} (${(bossTurns / Math.max(1, bossWins)).toFixed(1)} turnos)`);
 }

@@ -6,6 +6,8 @@ import { fieldSave, setBattleStarter, showField } from './field';
 import { START } from './fieldmap';
 import { showTitle } from './screens';
 import { CSS } from './styles';
+import { initTouch } from './touch';
+import { initAudio, isMuted, toggleMute } from './sfx';
 import { fade, initStage, say, toast } from './ui';
 
 const style = document.createElement('style');
@@ -17,6 +19,11 @@ if (!document.getElementById('stage')) {
   document.body.appendChild(s);
 }
 initStage();
+initTouch();
+initAudio();
+window.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() === 'm' && !e.repeat) { toggleMute(); toast(isMuted() ? '🔇 Som desligado (M)' : '🔊 Som ligado (M)'); }
+});
 
 setBattleStarter(async (members, opts) => {
   G.stats.battles++;
@@ -48,14 +55,41 @@ setBattleStarter(async (members, opts) => {
 });
 
 void say;
-// Atalho de teste: abrir o arquivo com #teste pula direto para uma batalha.
+// Atalhos de teste: #teste (batalha), #teste-evo (habilidades evoluídas), #teste-chefe, #teste-equipe, #teste-arvore (menu de habilidades).
 if (location.hash.startsWith('#teste')) {
   import('../game/state').then((st) => {
+    const hash = location.hash;
     st.setGame(st.newGame());
     st.chooseClass('neymur', 'arqueiro'); st.chooseClass('letron', 'espartano'); st.chooseClass('byle', 'maga');
     st.finishClassSetup();
-    const boss = location.hash === '#teste-chefe';
-    if (boss) for (const h of st.HERO_ORDER) { st.giveXp(h, 2500); st.fullRestore(h); }
-    runBattle(boss ? [{ species: 'arbustinho', level: 7 }, { species: 'carvalho', level: 9 }, { species: 'arbustinho', level: 7 }] : [{ species: 'slime_verde', level: 2 }, { species: 'lobo_sombrio', level: 3 }, { species: 'vespa', level: 2 }], { boss }).then((r) => { document.title = 'fim:' + r; });
+    const boss = hash === '#teste-chefe', evo = hash === '#teste-evo', tree = hash === '#teste-arvore';
+    // aprende (e opcionalmente evolui) tudo o que o nível permite, pagando com PH de presente
+    const learnAll = (upTo: number, evolve: boolean) => {
+      for (const id of st.HERO_ORDER) {
+        const h = st.G.heroes[id];
+        for (const e of st.skillTree(h).slice(1, upTo + 1)) {
+          if (h.level < e.reqLv) continue;
+          h.ph += e.learnCost; st.learnSkill(id, e.id);
+          if (evolve && e.canEvolve) { h.ph += e.evoCost; st.evolveSkill(id, e.id); }
+        }
+      }
+    };
+    if (boss || evo) for (const h of st.HERO_ORDER) { st.giveXp(h, boss ? 2500 : 5000); st.fullRestore(h); }
+    if (boss) learnAll(6, false);
+    else if (evo) learnAll(6, true);
+    else if (tree) {
+      for (const h of st.HERO_ORDER) st.giveXp(h, 1400);
+      learnAll(2, false);
+      const n = st.G.heroes.neymur, t1 = st.skillTree(n)[1];
+      n.ph += t1.evoCost; st.evolveSkill('neymur', t1.id);
+      n.ph += 540; st.G.heroes.letron.ph = 160; st.G.heroes.byle.ph = 710;
+      showField({});
+      import('./menu').then((m) => m.openMenu(() => {}, 'hab'));
+      return;
+    } else learnAll(2, false);
+    const troop = boss ? [{ species: 'arbustinho', level: 7 }, { species: 'carvalho', level: 9 }, { species: 'arbustinho', level: 7 }]
+      : evo ? [{ species: 'arbustinho', level: 14 }, { species: 'carvalho', level: 16 }, { species: 'arbustinho', level: 14 }]
+      : [{ species: 'slime_verde', level: 2 }, { species: 'lobo_sombrio', level: 3 }, { species: 'vespa', level: 2 }];
+    runBattle(troop, { boss: boss || evo, teamFull: hash === '#teste-equipe' || evo }).then((r) => { document.title = 'fim:' + r; });
   });
 } else showTitle();
